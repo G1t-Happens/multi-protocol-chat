@@ -1,0 +1,22 @@
+// for modules that run in Node.js, transpiled or type-stripped
+{
+  "extends": "@tsconfig/node24/tsconfig.json",
+  "include": ["vite.config.*", "eslint.config.*"],
+  "compilerOptions": {
+    // most tools transpile instead of using the type stripping of Node.js, and bundler mode is
+    // the smoother option for that
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+
+    // only the Node.js types, so no other `@types/*` package sneaks in
+    "types": ["node"],
+
+    // no output, `vue-tsc --build` only type-checks
+    "noEmit": true,
+
+    // `vue-tsc --build` writes a .tsbuildinfo for incremental type checks, kept out of the root
+    // directory
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo"
+  }
+}

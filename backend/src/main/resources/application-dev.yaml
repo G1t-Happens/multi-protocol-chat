@@ -1,0 +1,42 @@
+# local development: starts the services from compose.yaml and keeps everything on one port
+
+spring:
+  docker:
+    compose:
+      file: ../compose.yaml
+  graphql:
+    graphiql:
+      enabled: true # GraphiQL on /graphiql
+    schema:
+      introspection:
+        enabled: true # lets GraphiQL and other tools discover the schema
+  grpc:
+    server:
+      reflection:
+        enabled: true # lets grpcurl discover the services without chat.proto
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
+
+management:
+  server:
+    port: 8080
+
+logging:
+  structured:
+    format:
+      console: "" # human-readable console output
+
+chat:
+  security:
+    jwt:
+      secret: YCf9BMN0voJWw+dtsgvfV/Osf+6KgM5RSeYLsVIFNEc= # local only, same as in compose.yaml
+    cors:
+      allowed-origins: http://localhost:5173 # playground (Vite dev server)
+  webhooks:
+    allow-insecure-http: true # local receivers rarely speak https
+  traces:
+    enabled: true # trace view of the playground

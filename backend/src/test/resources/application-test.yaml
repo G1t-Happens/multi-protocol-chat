@@ -1,0 +1,31 @@
+management:
+  server:
+    port: 0 # random port, never clashes with a running local instance
+
+logging:
+  structured:
+    format:
+      console: "" # human-readable test output
+  level:
+    # the reactive test clients warn about each WebSocket handshake that a test expects to fail
+    reactor.netty.http.client.HttpClientConnect: error
+    reactor.netty.channel.FluxReceive: error
+
+chat:
+  security:
+    jwt:
+      secret: c3C+Hj3pli36LCFs66WA2jR2NgAmAYXX+AIIAjTvwkg= # test only
+    cors:
+      allowed-origins: http://localhost:5173 # same as dev, AuthIT checks the allowlist
+  traces:
+    enabled: true # same as dev, TraceIT reads the traces
+  transport:
+    sse-heartbeat: 1s # the server only notices a closed SSE client when it writes to it
+  webhooks:
+    # the test receivers listen on localhost and speak plain http. WebhookSsrfTest checks the
+    # protection that this turns off
+    allow-insecure-http: true
+    allow-private-addresses: true
+    read-timeout: 1s
+    initial-backoff: 50ms
+    max-backoff: 200ms

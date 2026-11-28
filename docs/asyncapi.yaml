@@ -1,0 +1,544 @@
+asyncapi: 3.0.0
+
+info:
+  title: Chat Showcase Asynchronous APIs
+  version: v1
+  description: |
+    Two asynchronous APIs: the chat over WebSocket on the server `local`, and the events of posted
+    messages on RabbitMQ, the server `broker`.
+
+    **Events:** every stored message is published after its commit as a CloudEvent 1.0 in
+    structured mode to the topic exchange `chat.events`, routing key `message.posted`. Each
+    consumer binds a durable quorum queue of its own and gets a dead letter queue
+    `<queue>.dlq` for the events it gives up; the application's consumers are `chat.stats` and
+    `chat.webhooks`. Delivery is at least once, so consumers deduplicate by the event ID. The
+    request that stores a message never waits for the broker: an event that cannot be published
+    is lost and counted.
+
+    **Chat:** the bidirectional chat over plain WebSocket: JSON text frames with the envelope
+    `{"type": …, "requestId": …, "payload": {…}}` in both directions, no STOMP.
+
+    - The client chooses `requestId`; `ack` and `error` repeat it. Server events that answer no
+      command (`message.new`, `typing.changed`) carry none, and neither does the error for a frame
+      that cannot be read as `{type, requestId, payload}`.
+    - After `room.join`, the server delivers the room's messages exactly once, in `seq` order and
+      without gaps: first those after `afterSeq` (at most the newest 1000), then live ones.
+      Without `afterSeq`, only new messages arrive. Reconnecting with the last received `seq`
+      as `afterSeq` resumes without gaps.
+    - A failed command is answered with `error`; the connection stays open.
+
+    Close codes: 1001 when the server shuts down or the client stopped answering pings (idle
+    timeout 60 s), 1003 for binary frames, 1008 for a client too slow to receive, for example about
+    256 events of a room or 256 replies behind (reason in the close frame), 1009 for a text message over
+    16 KB, 1011 for an unexpected error.
+
+    The server pings every 25 seconds; clients answer with pongs, which browsers do on their own.
+
+defaultContentType: application/json
+
+servers:
+  local:
+    host: localhost:8080
+    protocol: ws
+    description: Quickstart (`docker compose --profile full up --build`) or the dev profile.
+    security:
+      - $ref: '#/components/securitySchemes/bearer'
+      - $ref: '#/components/securitySchemes/streamTicket'
+  broker:
+    host: localhost:5672
+    protocol: amqp
+    protocolVersion: 0.9.1
+    description: RabbitMQ of the quickstart or the dev profile; user `chat`, password `chat` by default.
+    security:
+      - $ref: '#/components/securitySchemes/brokerUser'
+
+channels:
+  messagePosted:
+    address: message.posted
+    title: Message posted
+    description: The routing key of every posted message on the topic exchange `chat.events`.
+    servers:
+      - $ref: '#/servers/broker'
+    messages:
+      messagePosted:
+        $ref: '#/components/messages/messagePosted'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: chat.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  chat:
+    address: /ws/v1/chat
+    title: Chat
+    description: One connection carries any number of joined rooms, at most 50.
+    servers:
+      - $ref: '#/servers/local'
+    messages:
+      roomJoin:
+        $ref: '#/components/messages/roomJoin'
+      roomLeave:
+        $ref: '#/components/messages/roomLeave'
+      messageSend:
+        $ref: '#/components/messages/messageSend'
+      typingSet:
+        $ref: '#/components/messages/typingSet'
+      ack:
+        $ref: '#/components/messages/ack'
+      error:
+        $ref: '#/components/messages/error'
+      messageNew:
+        $ref: '#/components/messages/messageNew'
+      typingChanged:
+        $ref: '#/components/messages/typingChanged'
+    bindings:
+      ws:
+        method: GET
+        query:
+          type: object
+          properties:
+            ticket:
+              type: string
+              description: One-time stream ticket, for browsers that cannot send headers.
+        bindingVersion: 0.1.0
+
+operations:
+  publishMessagePosted:
+    action: send
+    title: Publish every posted message
+    description: |
+      After the commit of the message, on a thread of its own. The broker confirms each event,
+      and returns one that no queue takes; both are counted as `chat.events.published{outcome}`.
+    channel:
+      $ref: '#/channels/messagePosted'
+    messages:
+      - $ref: '#/channels/messagePosted/messages/messagePosted'
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+  joinRoom:
+    action: receive
+    title: Join a room
+    channel:
+      $ref: '#/channels/chat'
+    messages:
+      - $ref: '#/channels/chat/messages/roomJoin'
+    reply:
+      channel:
+        $ref: '#/channels/chat'
+      messages:
+        - $ref: '#/channels/chat/messages/ack'
+        - $ref: '#/channels/chat/messages/error'
+  leaveRoom:
+    action: receive
+    title: Leave a room
+    channel:
+      $ref: '#/channels/chat'
+    messages:
+      - $ref: '#/channels/chat/messages/roomLeave'
+    reply:
+      channel:
+        $ref: '#/channels/chat'
+      messages:
+        - $ref: '#/channels/chat/messages/ack'
+        - $ref: '#/channels/chat/messages/error'
+  sendMessage:
+    action: receive
+    title: Send a message
+    channel:
+      $ref: '#/channels/chat'
+    messages:
+      - $ref: '#/channels/chat/messages/messageSend'
+    reply:
+      channel:
+        $ref: '#/channels/chat'
+      messages:
+        - $ref: '#/channels/chat/messages/ack'
+        - $ref: '#/channels/chat/messages/error'
+  setTyping:
+    action: receive
+    title: Show or hide the typing indicator
+    description: Best effort and not acknowledged; only a failure is answered.
+    channel:
+      $ref: '#/channels/chat'
+    messages:
+      - $ref: '#/channels/chat/messages/typingSet'
+    reply:
+      channel:
+        $ref: '#/channels/chat'
+      messages:
+        - $ref: '#/channels/chat/messages/error'
+  deliverMessages:
+    action: send
+    title: Deliver the messages of joined rooms
+    channel:
+      $ref: '#/channels/chat'
+    messages:
+      - $ref: '#/channels/chat/messages/messageNew'
+  deliverTyping:
+    action: send
+    title: Deliver typing indicators of other users in joined rooms
+    channel:
+      $ref: '#/channels/chat'
+    messages:
+      - $ref: '#/channels/chat/messages/typingChanged'
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token from `POST /api/v1/auth/login` in the handshake's Authorization header.
+    streamTicket:
+      type: httpApiKey
+      name: ticket
+      in: query
+      description: One-time ticket from `POST /api/v1/auth/stream-tickets`, valid for 30 seconds.
+    brokerUser:
+      type: userPassword
+      description: A user of RabbitMQ; `guest` may only connect from inside the broker's container.
+
+  correlationIds:
+    requestId:
+      description: Matches an `ack` or `error` to the command it answers.
+      location: $message.payload#/requestId
+
+  messages:
+    messagePosted:
+      name: io.github.g1thappens.chat.message.posted.v1
+      title: Message posted
+      summary: A CloudEvent 1.0 in structured mode; the webhooks receive the same bytes.
+      description: |
+        The AMQP properties repeat the event: `message_id` is its `id` and `type` its `type`, so
+        that tools need not parse the body. Delivery mode is persistent. The version is part of
+        the type: new fields are only ever added, and a change that breaks readers gets a new type.
+      contentType: application/cloudevents+json
+      payload:
+        $ref: '#/components/schemas/MessagePostedEvent'
+      bindings:
+        amqp:
+          messageType: io.github.g1thappens.chat.message.posted.v1
+          bindingVersion: 0.3.0
+      examples:
+        - payload:
+            specversion: '1.0'
+            id: dde15bb2-98cf-40e7-96d3-68510c9764d2
+            source: /chat-showcase
+            type: io.github.g1thappens.chat.message.posted.v1
+            time: '2026-11-22T15:45:26.865Z'
+            datacontenttype: application/json
+            data:
+              messageId: 01a203ef-0952-74aa-90af-427b4f537b00
+              roomId: 01a203ee-fe9e-770c-a103-851a1d3bbffa
+              seq: 1
+              authorId: 01a203ee-fa5c-73e3-b2ab-ad5433b29263
+              text: Hallo
+              createdAt: '2026-11-22T15:45:26.865Z'
+    roomJoin:
+      name: room.join
+      title: Join a room
+      summary: Subscribes to a room; joining a joined room again only acknowledges.
+      payload:
+        $ref: '#/components/schemas/RoomJoinFrame'
+      correlationId:
+        $ref: '#/components/correlationIds/requestId'
+      examples:
+        - payload:
+            type: room.join
+            requestId: r1
+            payload:
+              roomId: 0192f0c4-5d6e-7a8b-9c0d-1e2f3a4b5c6d
+              afterSeq: 41
+    roomLeave:
+      name: room.leave
+      title: Leave a room
+      summary: Unsubscribes from a room; leaving a room not joined only acknowledges.
+      payload:
+        $ref: '#/components/schemas/RoomLeaveFrame'
+      correlationId:
+        $ref: '#/components/correlationIds/requestId'
+    messageSend:
+      name: message.send
+      title: Send a message
+      summary: A retry with the same clientMessageId and text returns the original message.
+      payload:
+        $ref: '#/components/schemas/MessageSendFrame'
+      correlationId:
+        $ref: '#/components/correlationIds/requestId'
+      examples:
+        - payload:
+            type: message.send
+            requestId: r2
+            payload:
+              roomId: 0192f0c4-5d6e-7a8b-9c0d-1e2f3a4b5c6d
+              text: Hi
+              clientMessageId: c-1
+    typingSet:
+      name: typing.set
+      title: Typing indicator
+      summary: Only for joined rooms. Leaving or disconnecting resets it.
+      payload:
+        $ref: '#/components/schemas/TypingSetFrame'
+      correlationId:
+        $ref: '#/components/correlationIds/requestId'
+    ack:
+      name: ack
+      title: Acknowledgement
+      summary: Confirms a command; for message.send with messageId and seq.
+      payload:
+        $ref: '#/components/schemas/AckFrame'
+      correlationId:
+        $ref: '#/components/correlationIds/requestId'
+      examples:
+        - payload:
+            type: ack
+            requestId: r2
+            payload:
+              messageId: 0192f0c5-0a1b-7c2d-8e3f-405162738495
+              seq: 42
+    error:
+      name: error
+      title: Error
+      summary: A failed command, with the error code shared by all protocols.
+      payload:
+        $ref: '#/components/schemas/ErrorFrame'
+      correlationId:
+        $ref: '#/components/correlationIds/requestId'
+      examples:
+        - payload:
+            type: error
+            requestId: r2
+            payload:
+              code: not_found
+              message: Room 0192f0c4-5d6e-7a8b-9c0d-1e2f3a4b5c6d not found
+    messageNew:
+      name: message.new
+      title: New message
+      summary: A message of a joined room, replayed or live; the same JSON as in REST.
+      payload:
+        $ref: '#/components/schemas/MessageNewFrame'
+    typingChanged:
+      name: typing.changed
+      title: Typing changed
+      summary: Another user started or stopped typing; hide it after a few seconds without update.
+      payload:
+        $ref: '#/components/schemas/TypingChangedFrame'
+
+  schemas:
+    MessagePostedEvent:
+      type: object
+      required: [specversion, id, source, type, time, datacontenttype, data]
+      properties:
+        specversion:
+          const: '1.0'
+        id:
+          type: string
+          format: uuid
+          description: ID of the event; a repeated delivery carries the same.
+        source:
+          const: /chat-showcase
+        type:
+          const: io.github.g1thappens.chat.message.posted.v1
+        time:
+          type: string
+          format: date-time
+          description: When the message was posted, in UTC with milliseconds.
+        datacontenttype:
+          const: application/json
+        data:
+          type: object
+          required: [messageId, roomId, seq, authorId, text, createdAt]
+          properties:
+            messageId:
+              $ref: '#/components/schemas/Uuid'
+            roomId:
+              $ref: '#/components/schemas/Uuid'
+            seq:
+              type: integer
+              format: int64
+              minimum: 1
+              description: Gapless sequence number within the room; it orders the events.
+            authorId:
+              $ref: '#/components/schemas/Uuid'
+            text:
+              type: string
+            createdAt:
+              type: string
+              format: date-time
+    RequestId:
+      type: string
+      description: Chosen by the client and repeated in the answer.
+    Uuid:
+      type: string
+      format: uuid
+    RoomJoinFrame:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          const: room.join
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        payload:
+          type: object
+          required: [roomId]
+          properties:
+            roomId:
+              $ref: '#/components/schemas/Uuid'
+            afterSeq:
+              type: integer
+              format: int64
+              minimum: 0
+              description: seq of the last message the client has; omit it for new messages only.
+    RoomLeaveFrame:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          const: room.leave
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        payload:
+          type: object
+          required: [roomId]
+          properties:
+            roomId:
+              $ref: '#/components/schemas/Uuid'
+    MessageSendFrame:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          const: message.send
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        payload:
+          type: object
+          required: [roomId, text]
+          properties:
+            roomId:
+              $ref: '#/components/schemas/Uuid'
+            text:
+              type: string
+              minLength: 1
+              maxLength: 4000
+              description: Not only whitespace, and no control characters except tab and line breaks.
+            clientMessageId:
+              type: string
+              minLength: 1
+              maxLength: 64
+              description: Idempotency key chosen by the client, for example a UUID.
+    TypingSetFrame:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          const: typing.set
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        payload:
+          type: object
+          required: [roomId, typing]
+          properties:
+            roomId:
+              $ref: '#/components/schemas/Uuid'
+            typing:
+              type: boolean
+    AckFrame:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          const: ack
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        payload:
+          type: object
+          properties:
+            messageId:
+              $ref: '#/components/schemas/Uuid'
+            seq:
+              type: integer
+              format: int64
+    ErrorFrame:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          const: error
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        payload:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [invalid_argument, not_found, conflict, resource_exhausted]
+            message:
+              type: string
+            errors:
+              type: array
+              description: Only for invalid_argument.
+              items:
+                type: object
+                required: [field, detail]
+                properties:
+                  field:
+                    type: string
+                  detail:
+                    type: string
+    MessageNewFrame:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          const: message.new
+        payload:
+          $ref: '#/components/schemas/Message'
+    TypingChangedFrame:
+      type: object
+      required: [type, payload]
+      properties:
+        type:
+          const: typing.changed
+        payload:
+          type: object
+          required: [roomId, userId, typing]
+          properties:
+            roomId:
+              $ref: '#/components/schemas/Uuid'
+            userId:
+              $ref: '#/components/schemas/Uuid'
+            typing:
+              type: boolean
+    Message:
+      type: object
+      required: [id, roomId, seq, authorId, text, clientMessageId, createdAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        roomId:
+          $ref: '#/components/schemas/Uuid'
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Gapless sequence number within the room.
+        authorId:
+          $ref: '#/components/schemas/Uuid'
+        text:
+          type: string
+        clientMessageId:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+          description: UTC with milliseconds.

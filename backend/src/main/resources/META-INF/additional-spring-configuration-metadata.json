@@ -1,0 +1,10 @@
+{
+  "properties": [
+    {
+      "name": "chat.traces.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Whether to keep the spans of recent traces in memory and serve them on /dev/traces/{traceId}, for the trace view of the playground. Any signed-in user can read a trace whose ID they know, so only for local development.",
+      "defaultValue": false
+    }
+  ]
+}

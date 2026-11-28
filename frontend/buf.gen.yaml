@@ -1,0 +1,13 @@
+# TypeScript code for the hRPC contracts, generated with protobuf-ts from the buf module in the
+# repo root (`npm run generate`). The output in src/gen isn't checked in
+version: v2
+inputs:
+  - directory: ..
+plugins:
+  - local: protoc-gen-ts # from @protobuf-ts/plugin
+    out: src/gen
+    include_imports: true # google/protobuf/timestamp.proto and the other imports of chat.proto
+    include_wkt: true
+    opt:
+      - force_server_none # the browser only calls services
+      - ts_nocheck # generated code isn't held to the strict compiler options of src

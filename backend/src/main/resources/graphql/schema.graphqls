@@ -1,0 +1,147 @@
+"""
+A point in time as an RFC 3339 date-time in UTC with milliseconds, such as 2026-11-11T12:00:00.123Z.
+"""
+scalar DateTime @specifiedBy(url: "https://scalars.graphql.org/andimarek/date-time.html")
+
+"""
+A 64-bit integer. Sequence numbers have this type, because Int holds only 32 bits.
+"""
+scalar Long
+
+"Reads users, rooms and messages."
+type Query {
+  "The user that the access token belongs to."
+  me: User!
+
+  "All rooms, newest first."
+  rooms(
+    "Size of the page, from 1 to 100."
+    first: Int! = 20
+    "Cursor of the last room of the previous page; absent for the first page."
+    after: String
+  ): RoomConnection!
+
+  "The room with the given ID. An unknown ID yields null and an error with the code not_found."
+  room(
+    "ID of the room."
+    id: ID!
+  ): Room
+}
+
+"Creates rooms and sends messages."
+type Mutation {
+  "Creates a public room. A name that is taken fails with the code conflict."
+  createRoom(
+    "The room to create."
+    input: CreateRoomInput!
+  ): Room!
+
+  """
+  Sends a message to a room. A retry with the same clientMessageId and text returns the original
+  message again; the same clientMessageId with another text fails with the code conflict.
+  """
+  postMessage(
+    "The message to send."
+    input: PostMessageInput!
+  ): Message!
+}
+
+"Streams the messages of rooms as they are sent."
+type Subscription {
+  """
+  The messages of a room as they are sent, in the order of their seq and without gaps. After a
+  disconnect, subscribe again with the seq of the last message received.
+  """
+  messageAdded(
+    "ID of the room."
+    roomId: ID!
+    """
+    Seq of the last message received: the messages after it come first, at most the newest 1000,
+    then the new ones. Without it only new messages arrive; 0 starts with the first message.
+    """
+    afterSeq: Long
+  ): Message!
+}
+
+"Someone who can create rooms and send messages."
+type User {
+  "Unique ID of the user, a UUID."
+  id: ID!
+  "Unique name for the login, in lower case."
+  username: String!
+  "Name shown to other users."
+  displayName: String!
+  "When the user registered."
+  createdAt: DateTime!
+}
+
+"A public place to exchange messages."
+type Room {
+  "Unique ID of the room, a UUID."
+  id: ID!
+  "Unique name of the room."
+  name: String!
+  "The user who created the room."
+  createdBy: User!
+  "When the room was created."
+  createdAt: DateTime!
+
+  "The messages of the room, newest first."
+  messages(
+    "Size of the page, from 1 to 100."
+    first: Int! = 20
+    "Cursor of the last message of the previous page; absent for the first page."
+    after: String
+  ): MessageConnection!
+
+  "How many messages the room has and when the latest arrived."
+  stats: RoomStats!
+}
+
+"""
+Statistics of a room. They are counted from the events of the room, so they follow its messages by
+a moment.
+"""
+type RoomStats {
+  "Messages counted so far."
+  messageCount: Long!
+  "Time of the latest counted message; null while none is counted."
+  lastMessageAt: DateTime
+}
+
+"A text that a user sent to a room. Messages are never changed or deleted."
+type Message {
+  "Unique ID of the message, a UUID."
+  id: ID!
+  "Gapless sequence number within the room, starting at 1. Streams resume after it."
+  seq: Long!
+  "The room that the message was sent to."
+  room: Room!
+  "The user who sent the message."
+  author: User!
+  "The text, 1 to 4000 characters."
+  text: String!
+  "ID that the sender chose to make a retry safe; null if the sender chose none."
+  clientMessageId: String
+  "When the message was stored."
+  createdAt: DateTime!
+}
+
+"A public room to create."
+input CreateRoomInput {
+  "Unique name of 1 to 64 characters."
+  name: String!
+}
+
+"A message to send."
+input PostMessageInput {
+  "ID of the room to send the message to."
+  roomId: ID!
+  "Text of 1 to 4000 characters."
+  text: String!
+  "ID of up to 64 characters that makes a retry safe, for example a UUID."
+  clientMessageId: String
+}
+
+# RoomConnection, RoomEdge, MessageConnection, MessageEdge and PageInfo follow the Relay spec,
+# Spring for GraphQL adds them to the schema. Pagination is forward only

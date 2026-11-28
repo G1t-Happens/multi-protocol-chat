@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package hrpc.v1;
+
+// one outer class instead of a file per message: a top-level class Error would shadow
+// java.lang.Error wherever it's imported
+option java_multiple_files = false;
+option java_outer_classname = "HrpcProto";
+option java_package = "io.github.g1thappens.chat.api.proto.hrpc";
+
+// The messages of the hRPC protocol itself, specification version 1:
+// https://github.com/harmony-development/hrpc/blob/main/protocol/hrpc.proto
+//
+// hRPC serves the services of chat/v1/chat.proto: unary RPCs as HTTP POST, streaming RPCs over a
+// WebSocket.
+
+// The answer to a failed request: the body of a response with an unsuccessful HTTP status, or a
+// frame with opcode 1 within a stream.
+message Error {
+  // The kind of error. Identifiers starting with "hrpc." come from the specification, all others
+  // are the error codes that this API shares across its protocols, such as not_found.
+  string identifier = 1;
+
+  // Explains the error in English.
+  string human_message = 2;
+
+  // Depends on the identifier. This API always sends a serialized google.rpc.Status with the
+  // details of its gRPC errors: ErrorInfo, RequestInfo and, for invalid input, BadRequest.
+  bytes details = 3;
+}
+
+// When to retry, as details of hrpc.unavailable and hrpc.resource-exhausted. This API sends
+// neither.
+message RetryInfo {
+  // Seconds to wait before the request is sent again.
+  uint32 retry_after = 1;
+}

@@ -1,0 +1,241 @@
+syntax = "proto3";
+
+package chat.v1;
+
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+
+option java_multiple_files = true;
+option java_outer_classname = "ChatProto";
+option java_package = "io.github.g1thappens.chat.api.proto.v1";
+
+// The chat API as request/response calls.
+//
+// Every call needs an access token as metadata "authorization: Bearer <token>"; users and tokens
+// come from the REST API. IDs are UUIDs, as in all other protocols here, instead of resource names
+// (AIP-122). Get and Create return the resource itself (AIP-131, AIP-133).
+//
+// Errors carry google.rpc.ErrorInfo and google.rpc.RequestInfo (AIP-193), invalid input also
+// google.rpc.BadRequest.
+service ChatService {
+  // Returns the user that the access token belongs to.
+  rpc GetMe(GetMeRequest) returns (User);
+
+  // Lists all rooms, newest first.
+  rpc ListRooms(ListRoomsRequest) returns (ListRoomsResponse);
+
+  // Creates a room. Fails with ALREADY_EXISTS if the name is taken.
+  rpc CreateRoom(CreateRoomRequest) returns (Room);
+
+  // Returns a room.
+  rpc GetRoom(GetRoomRequest) returns (Room);
+
+  // Lists the messages of a room, newest first.
+  rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse);
+
+  // Sends a message to a room. A retry with the same client_message_id and text returns the
+  // original message; the same client_message_id with another text fails with ALREADY_EXISTS.
+  rpc PostMessage(PostMessageRequest) returns (Message);
+}
+
+// The chat API as streams.
+//
+// A stream ends with OK when the server shuts down. Clients then reconnect and resume after the
+// seq of the last message they got, without losing anything.
+service ChatStreamService {
+  // Streams the messages of a room: first the stored ones after after_seq (at most the newest
+  // 1000), then live ones. A client that reads too slowly loses the stream with
+  // RESOURCE_EXHAUSTED.
+  rpc SubscribeToRoom(SubscribeToRoomRequest) returns (stream SubscribeToRoomResponse);
+
+  // A chat session: join and leave rooms, send messages and show the typing indicator. Every
+  // request except set_typing is answered by an ack or an error with the same request_id. A
+  // failed request does not end the stream.
+  rpc Chat(stream ChatRequest) returns (stream ChatResponse);
+}
+
+// A registered user.
+message User {
+  string id = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  string username = 2;
+  string display_name = 3;
+  google.protobuf.Timestamp create_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// A public chat room.
+message Room {
+  string id = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // Unique, 1 to 64 characters.
+  string name = 2 [(google.api.field_behavior) = REQUIRED];
+
+  // ID of the user who created the room.
+  string created_by = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  google.protobuf.Timestamp create_time = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// A message of a room. Messages never change.
+message Message {
+  string id = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  string room_id = 2;
+
+  // Gapless sequence number within the room, starting at 1. Streams resume after it.
+  int64 seq = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+
+  // ID of the user who sent the message.
+  string author_id = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  string text = 5;
+
+  // Idempotency key of the sender; empty when the sender did not set one.
+  string client_message_id = 6;
+  google.protobuf.Timestamp create_time = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+message GetMeRequest {}
+
+message ListRoomsRequest {
+  // Most rooms to return: 0 means the default of 20, values above 100 are coerced to 100
+  // (AIP-158).
+  int32 page_size = 1;
+
+  // The next_page_token of the previous page; empty for the first page.
+  string page_token = 2;
+}
+
+message ListRoomsResponse {
+  repeated Room rooms = 1;
+
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message CreateRoomRequest {
+  Room room = 1 [(google.api.field_behavior) = REQUIRED];
+}
+
+message GetRoomRequest {
+  string room_id = 1 [(google.api.field_behavior) = REQUIRED];
+}
+
+message ListMessagesRequest {
+  string room_id = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // Most messages to return: 0 means the default of 20, values above 100 are coerced to 100
+  // (AIP-158).
+  int32 page_size = 2;
+
+  // The next_page_token of the previous page; empty for the first page.
+  string page_token = 3;
+}
+
+message ListMessagesResponse {
+  // Newest first.
+  repeated Message messages = 1;
+
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message PostMessageRequest {
+  string room_id = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // 1 to 4000 characters.
+  string text = 2 [(google.api.field_behavior) = REQUIRED];
+
+  // Idempotency key of up to 64 characters, with the semantics of the AIP-155 request_id.
+  string client_message_id = 3;
+}
+
+message SubscribeToRoomRequest {
+  string room_id = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // The seq of the last message received; unset to receive only new messages.
+  optional int64 after_seq = 2;
+}
+
+// A wrapper instead of a bare Message, so that the stream can carry more later.
+message SubscribeToRoomResponse {
+  Message message = 1;
+}
+
+message ChatRequest {
+  // Chosen by the client and returned in the ack or error that answers this request.
+  string request_id = 1;
+
+  oneof event {
+    JoinRoom join_room = 2;
+    LeaveRoom leave_room = 3;
+    SendMessage send_message = 4;
+    SetTyping set_typing = 5;
+  }
+}
+
+message ChatResponse {
+  oneof event {
+    Ack ack = 1;
+    ChatError error = 2;
+
+    // A message of a joined room, replayed or live.
+    Message message = 3;
+    TypingChanged typing_changed = 4;
+  }
+}
+
+// Subscribes to a room. Joining a room twice changes nothing; a session joins at most 50 rooms.
+message JoinRoom {
+  string room_id = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // The seq of the last message received; unset to receive only new messages.
+  optional int64 after_seq = 2;
+}
+
+// Unsubscribes from a room. Leaving a room that was not joined changes nothing.
+message LeaveRoom {
+  string room_id = 1 [(google.api.field_behavior) = REQUIRED];
+}
+
+// Sends a message; its ack carries the message_id and the seq. The message itself also arrives
+// through the room, before or after the ack.
+message SendMessage {
+  string room_id = 1 [(google.api.field_behavior) = REQUIRED];
+
+  // 1 to 4000 characters.
+  string text = 2 [(google.api.field_behavior) = REQUIRED];
+
+  // Idempotency key of up to 64 characters, as in PostMessageRequest.
+  string client_message_id = 3;
+}
+
+// Shows or hides the typing indicator of the user in a joined room. It is not acknowledged.
+message SetTyping {
+  string room_id = 1 [(google.api.field_behavior) = REQUIRED];
+  bool typing = 2;
+}
+
+message Ack {
+  string request_id = 1;
+
+  // Set for send_message.
+  string message_id = 2;
+
+  // Set for send_message.
+  int64 seq = 3;
+}
+
+// A failed request. Not called Error, since the generated Java class would shadow
+// java.lang.Error.
+message ChatError {
+  string request_id = 1;
+
+  // The error code shared by all protocols: invalid_argument, not_found, conflict,
+  // resource_exhausted, ...
+  string code = 2;
+  string message = 3;
+}
+
+// Another user started or stopped typing in a joined room.
+message TypingChanged {
+  string room_id = 1;
+  string user_id = 2;
+  bool typing = 3;
+}

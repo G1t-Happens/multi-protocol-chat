@@ -1,0 +1,23 @@
+# lint and breaking change rules for the proto files, checked by the proto-lint CI job
+# the Gradle build generates the Java code on its own and doesn't use buf
+
+version: v2
+
+modules:
+  - path: backend/src/main/proto
+
+deps:
+  - buf.build/googleapis/googleapis # google/api/field_behavior.proto
+
+lint:
+  use:
+    - STANDARD
+  except:
+    # AIP-131 and AIP-133: Get and Create return the resource itself instead of a response
+    # wrapper, so several methods share a response type
+    - RPC_RESPONSE_STANDARD_NAME
+    - RPC_REQUEST_RESPONSE_UNIQUE
+
+breaking:
+  use:
+    - FILE

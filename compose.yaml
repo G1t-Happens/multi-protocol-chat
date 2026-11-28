@@ -1,0 +1,69 @@
+name: chat-showcase
+
+# local infrastructure: `docker compose up` starts the dependencies,
+# `docker compose --profile full up --build` also builds and starts the app
+# the default credentials are for local use only, override them in a git-ignored .env file
+# all ports are bound to 127.0.0.1 only. With these credentials nothing should be reachable from
+# the network, and Docker would bypass the host firewall for ports on all interfaces
+# images are pinned by tag, not by digest: the integration tests (TestcontainersConfiguration) use
+# the same tags and Dependabot only updates this file, so digests here would drift apart
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: chat
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chat}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql # since PostgreSQL 18 the data lives below this path
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat -d chat"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      # the default user "guest" can only connect from inside the container
+      RABBITMQ_DEFAULT_USER: chat
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-chat}
+    ports:
+      - "127.0.0.1:5672:5672" # AMQP
+      - "127.0.0.1:15672:15672" # management UI
+    healthcheck:
+      # healthy once the AMQP port accepts connections, not just once the node is up
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+
+  app:
+    profiles: [full]
+    build: ./backend
+    # time for the graceful shutdown: streams end right away, but an event consumer in retry gets
+    # five seconds before its event goes back to the broker. Compose would kill after three
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/chat
+      SPRING_DATASOURCE_USERNAME: chat
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-chat}
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_USERNAME: chat
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-chat}
+      CHAT_SECURITY_JWT_SECRET: ${CHAT_SECURITY_JWT_SECRET:-YCf9BMN0voJWw+dtsgvfV/Osf+6KgM5RSeYLsVIFNEc=}
+    ports:
+      - "127.0.0.1:8080:8080" # API
+      - "127.0.0.1:8081:8081" # management (Actuator)
+      - "127.0.0.1:9090:9090" # gRPC
+
+volumes:
+  postgres-data:

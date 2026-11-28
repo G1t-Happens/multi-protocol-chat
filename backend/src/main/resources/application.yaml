@@ -1,0 +1,110 @@
+# production defaults, connection details and secrets come from environment variables
+
+spring:
+  application:
+    name: chat-showcase
+  threads:
+    virtual:
+      enabled: true
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate # Flyway owns the schema, Hibernate only validates the mapping
+  jackson:
+    factory:
+      constraints:
+        read:
+          max-document-length: 65536 # bytes, a larger JSON body gets a 413
+  web:
+    locale: en # English error messages, whatever the server locale or Accept-Language
+    locale-resolver: fixed
+    resources:
+      add-mappings: false # pure API: unknown paths are a 404, no static resource lookup
+  mvc:
+    async:
+      request-timeout: -1 # SSE streams stay open, the heartbeat detects clients that are gone
+  graphql:
+    websocket:
+      path: /graphql-ws # subscriptions, the access token comes in connection_init
+      keep-alive: 20s # pings on quiet connections, which proxies would close otherwise
+    cors:
+      # since Spring Framework 7.1 a WebSocket handshake from another origin fails unless the
+      # endpoint allows it. Boot's GraphQL WebSocket reads its list from here, it's the same
+      # allowlist as for all other endpoints (comma-separated)
+      allowed-origins: ${chat.security.cors.allowed-origins:}
+    schema:
+      introspection:
+        enabled: false # dev profile only, other clients use schema.graphqls
+  grpc:
+    server:
+      port: 9090
+      keepalive:
+        # pings a connection that has been quiet this long and closes it if the ping stays
+        # unanswered for keepalive.timeout (20 s), so the stream of a vanished client ends within a
+        # minute instead of after the default two hours
+        time: 30s
+      reflection:
+        enabled: false # dev profile only, other clients use chat.proto
+      inbound:
+        message:
+          max-size: 64KB # larger requests get RESOURCE_EXHAUSTED
+  rabbitmq:
+    connection-timeout: 3s # max time a request waits for an unreachable broker
+    publisher-confirm-type: correlated # the broker confirms or rejects every event
+    publisher-returns: true # events that no queue takes come back instead of getting lost
+    template:
+      mandatory: true
+      observation-enabled: true # the request's trace continues in its consumers
+    listener:
+      simple:
+        observation-enabled: true
+        default-requeue-rejected: false # failed events go to their dead letter queue, never back
+        retry:
+          enabled: true
+          max-retries: 2
+          initial-interval: 1s
+          multiplier: 2
+
+springdoc: # OpenAPI and Swagger UI only in the dev profile
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+  paths-to-match: /api/** # REST API only, chat.proto describes the hRPC paths
+  default-produces-media-type: application/json
+  model-converters:
+    java-nullable-property-customizer:
+      enabled: true # @Nullable record components become nullable in the schema
+
+management:
+  server:
+    port: 8081
+  endpoints:
+    web:
+      exposure:
+        include: health, info, prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState, db, rabbit # without a broker, new messages would lose their events
+
+logging:
+  structured:
+    format:
+      console: ecs
+  level:
+    # SQL errors also show up as exceptions: expected ones (e.g. a taken name) are results, and the
+    # adapters log unexpected ones exactly once. Hibernate's own WARN would duplicate both
+    org.hibernate.orm.jdbc.error: off
+    # a gRPC request that is too large or can't be decoded gets a status anyway, and grpc-java would
+    # also log each one as a warning with stack trace, which clients could trigger at will
+    io.grpc.netty.NettyServerStream: error
+    # if a GraphQL client disconnects while messages are on their way, Spring for GraphQL logs the
+    # failed send or the cancelled execution as an error with stack trace, which clients could
+    # trigger at will. GraphQlExceptionResolver logs the failures of the app itself
+    org.springframework.graphql.server.webmvc.GraphQlWebSocketHandler: off
+
+# chat.security.jwt.secret has no default, it only comes from CHAT_SECURITY_JWT_SECRET
