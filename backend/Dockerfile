@@ -4,7 +4,7 @@
 # Dependabot updates tag and digest together
 
 # build stage: compile with the full JDK and extract the Spring Boot layers
-FROM eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3 AS build
+FROM eclipse-temurin:25-jdk@sha256:eb239215d8ac266fa3bee3a79b24274dcfb53ce7e762d24d2147685435b1aaec AS build
 WORKDIR /workspace
 COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY gradle gradle
@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/root/.gradle \
  && java -Djarmode=tools -jar build/libs/app.jar extract --layers --destination extracted
 
 # runtime stage: JRE only, non-root user, layers from least to most often changing
-FROM eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa
+FROM eclipse-temurin:25-jre@sha256:9d77fb5aea608a432ba5d27f56955e785b8f7f2f646672f702d1c662d4de556c
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 WORKDIR /app
 COPY --from=build /workspace/extracted/dependencies/ ./
